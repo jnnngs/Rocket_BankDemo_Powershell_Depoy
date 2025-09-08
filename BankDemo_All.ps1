@@ -9,7 +9,7 @@ function Check-MFEnvironment {
         Write-Host "❌ Enterprise Server tools not found in PATH." -ForegroundColor Red
         Write-Host "⚠️ Please re-launch this script from the 'Enterprise Server Command Prompt' provided by Rocket Software." -ForegroundColor Yellow
         Write-Host ""
-        Write-Host "TIP: Look in Start Menu → Rocket Software → Enterprise Server → Enterprise Server Command Prompt"
+        Write-Host "TIP: Start Menu → Rocket Software → Enterprise Server → Enterprise Server Command Prompt"
         exit 1
     }
 
@@ -110,8 +110,8 @@ function Update-Config-Creds {
     Write-Host "🔎 Debug: Writing the following JSON to secrets file:" -ForegroundColor Cyan
     Write-Host $secretsJson -ForegroundColor White
 
-    # Write creds into temp secrets JSON (UTF8, no BOM issue in PS 5.1)
-    $secretsJson | Out-File -FilePath $secretsFile -Encoding UTF8
+    # Write creds into temp secrets JSON (ASCII = no BOM)
+    $secretsJson | Set-Content -Path $secretsFile -Encoding ASCII
 
     # Overwrite vault secret from file
     & mfsecretsadmin.exe write $secretsLocation $secretsFile -file -overwrite
@@ -123,16 +123,16 @@ function Update-Config-Creds {
 
     # Create mfsecrets_login.json in options dir
     $secretsConfigFile = Join-Path $optionsDir "mfsecrets_login.json"
-    @{ location = $secretsLocation } | ConvertTo-Json | Out-File -FilePath $secretsConfigFile -Encoding UTF8
+    @{ location = $secretsLocation } | ConvertTo-Json | Set-Content -Path $secretsConfigFile -Encoding ASCII
     Write-Host "✅ Created/updated $secretsConfigFile with location: $secretsLocation"
 
     # --- Test ESCWA logon immediately ---
     try {
-        $headers = @{
-            "accept"           = "application/json"
-            "Content-Type"     = "application/json"
-            "X-Requested-With" = "XMLHttpRequest"
-        }
+        $headers = New-Object "System.Collections.Generic.Dictionary[[String],[String]]"
+        $headers.Add("accept", "application/json")
+        $headers.Add("Content-Type", "application/json")
+        $headers.Add("X-Requested-With", "XMLHttpRequest")
+        $headers.Add("Origin", "http://localhost")
 
         $resp = Invoke-RestMethod -Uri "http://localhost:10086/logon" `
             -Method Post `
@@ -152,21 +152,20 @@ function Update-Config-Creds {
     }
 }
 
-
 # --- Show main menu ---
 function Show-MainMenu {
     Clear-Host
     Write-Host "================ BankDemo Automation Script ================" -ForegroundColor Green
-    Write-Host ""
+    ""
     Write-Host "Main Menu" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "1: BankDemo VSAM"
-    Write-Host "2: BankDemo VSAM in Postgres (MFDBFH)"
-    Write-Host "3: BankDemo DB2 in Postgres"
-    Write-Host "4: HACloud Session Server"
-    Write-Host "5: Install/Update dependencies for all demos"
-    Write-Host "Q: Quit" -ForegroundColor Gray
-    Write-Host ""
+    ""
+    "1: BankDemo VSAM"
+    "2: BankDemo VSAM in Postgres (MFDBFH)"
+    "3: BankDemo DB2 in Postgres"
+    "4: HACloud Session Server"
+    "5: Install/Update dependencies for all demos"
+    "Q: Quit"
+    ""
 }
 
 # --- Show submenu for a given demo ---
@@ -185,15 +184,15 @@ function Show-SubMenu {
     do {
         Clear-Host
         Write-Host "================ $Title ================" -ForegroundColor Green
-        Write-Host ""
-        Write-Host "1. Clone BankDemo from GitHub"
-        Write-Host "2. Remove local clone folder"
-        Write-Host "3. Provision BankDemo region (requires pre-installed license)"
-        Write-Host "4. Remove BankDemo region"
-        Write-Host "5. Install/Update Python dependencies"
-        Write-Host "B. Back to main menu" -ForegroundColor Gray
-        Write-Host "Q. Quit" -ForegroundColor Gray
-        Write-Host ""
+        ""
+        "1. Clone BankDemo from GitHub"
+        "2. Remove local clone folder"
+        "3. Provision BankDemo region (requires pre-installed license)"
+        "4. Remove BankDemo region"
+        "5. Install/Update Python dependencies"
+        "B. Back to main menu"
+        "Q. Quit"
+        ""
         $choice = Read-Host "Please choose an option"
 
         switch ($choice.ToUpper()) {
@@ -201,9 +200,6 @@ function Show-SubMenu {
                 if (Test-Path $cloneDir) {
                     Write-Host "⚠️ Folder already exists: $cloneDir"
                 } else {
-                    if (-not (Test-Path $bankDemoRoot)) {
-                        New-Item -ItemType Directory -Path $bankDemoRoot | Out-Null
-                    }
                     git clone $repoUrl $bankDemoRoot 2>&1 | ForEach-Object { Write-Host $_ }
                     Write-Host "✅ Cloned BankDemo into $bankDemoRoot"
                 }
@@ -214,7 +210,7 @@ function Show-SubMenu {
                     Remove-Item -Recurse -Force $cloneDir
                     Write-Host "🗑️ Removed $cloneDir"
                 } else {
-                    Write-Host "⚠️ Folder not found: $cloneDir" -ForegroundColor Yellow
+                    Write-Host "⚠️ Folder not found: $cloneDir"
                 }
                 Pause
             }
@@ -254,7 +250,7 @@ function Show-SubMenu {
                     & $pythonExe "MF_Provision_Region.py" $ConfigArg remove
                     Pop-Location
                 } else {
-                    Write-Host "⚠️ Config file not found: $configFile" -ForegroundColor Red
+                    Write-Host "⚠️ Config file not found: $configFile"
                 }
                 Pause
             }
@@ -265,7 +261,7 @@ function Show-SubMenu {
             }
             "B" { return }
             "Q" { exit }
-            default { Write-Host "Invalid choice" -ForegroundColor Red; Pause }
+            default { Write-Host "Invalid choice"; Pause }
         }
     } while ($true)
 }
@@ -291,6 +287,6 @@ do {
             Pause
         }
         "Q" { exit }
-        default { Write-Host "Invalid choice" -ForegroundColor Red; Pause }
+        default { Write-Host "Invalid choice"; Pause }
     }
 } while ($true)
