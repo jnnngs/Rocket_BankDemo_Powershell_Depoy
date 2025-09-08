@@ -132,7 +132,10 @@ function Update-Config-Creds {
         $headers.Add("accept", "application/json")
         $headers.Add("Content-Type", "application/json")
         $headers.Add("X-Requested-With", "XMLHttpRequest")
-        $headers.Add("Origin", "http://localhost")
+        # ESCWA checks that Host and Origin match exactly (incl. port)
+        $headers.Add("Origin", "http://localhost:10086")
+        # Optional but harmless: set Referer to the same origin
+        $headers.Add("Referer", "http://localhost:10086/")
 
         $resp = Invoke-RestMethod -Uri "http://localhost:10086/logon" `
             -Method Post `
