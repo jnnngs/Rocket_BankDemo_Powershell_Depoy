@@ -89,6 +89,44 @@ function Install-Dependencies {
     Pop-Location
 }
 
+# Ensure ESCWA HTTP headers in the cloned Python scripts include matching Origin and Referer
+function Ensure-ESCWAHeaders {
+    param([string]$scriptDir)
+
+    try {
+        $utilitiesFile = Join-Path $scriptDir "utilities\misc.py"
+        if (-not (Test-Path $utilitiesFile)) {
+            Write-Host "⚠️ Could not find utilities\\misc.py at $utilitiesFile" -ForegroundColor Yellow
+            return
+        }
+
+        $content = Get-Content -Path $utilitiesFile -Raw
+        $pattern = 'def\s+create_headers\s*\([^)]*\):\s*.*?return\s+headers'
+        $replacement = @"
+def create_headers(requested_with, ip_address):
+    headers = {
+        'accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/json',
+        'Origin': 'http://{}:10086'.format(ip_address),
+        'Referer': 'http://{}:10086/'.format(ip_address)
+    }
+
+    return headers
+"@
+
+        $newContent = [regex]::Replace($content, $pattern, $replacement, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if ($newContent -ne $content) {
+            Set-Content -Path $utilitiesFile -Value $newContent -Encoding UTF8
+            Write-Host "✅ Updated ESCWA headers in $utilitiesFile" -ForegroundColor Green
+        } else {
+            Write-Host "ℹ️ ESCWA headers already up to date in $utilitiesFile" -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host "⚠️ Failed to update ESCWA headers: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
 # --- Store creds in mfsecrets and update mfsecrets_login.json ---
 function Update-Config-Creds {
     param([string]$optionsDir, [string]$user, [string]$password)
@@ -123,7 +161,8 @@ function Update-Config-Creds {
 
     # Create mfsecrets_login.json in options dir
     $secretsConfigFile = Join-Path $optionsDir "mfsecrets_login.json"
-    @{ location = $secretsLocation } | ConvertTo-Json | Set-Content -Path $secretsConfigFile -Encoding ASCII
+    # Python expects the key name 'login_location'
+    @{ login_location = $secretsLocation } | ConvertTo-Json | Set-Content -Path $secretsConfigFile -Encoding ASCII
     Write-Host "✅ Created/updated $secretsConfigFile with location: $secretsLocation"
 
     # --- Test ESCWA logon immediately ---
@@ -152,6 +191,100 @@ function Update-Config-Creds {
     catch {
         Write-Host "❌ ESCWA login failed: $($_.Exception.Message)" -ForegroundColor Red
         throw
+    }
+}
+
+# Ensure the selected options config file references mfsecrets_login.json
+function Ensure-SecretsConfigReference {
+    param([string]$configFile, [string]$optionsDir)
+
+    try {
+        if (-not (Test-Path $configFile)) { return }
+        $json = Get-Content -Raw -Path $configFile | ConvertFrom-Json
+        if ($null -eq $json.configuration_files) { return }
+
+        $expected = "mfsecrets_login.json"
+        $current = $json.configuration_files.secrets_config
+        if ($current -ne $expected) {
+            $json.configuration_files.secrets_config = $expected
+            $json | ConvertTo-Json -Depth 8 | Set-Content -Path $configFile -Encoding ASCII
+            Write-Host "✅ Updated secrets_config in $configFile to $expected" -ForegroundColor Green
+        } else {
+            Write-Host "ℹ️ secrets_config already points to $expected" -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host "⚠️ Failed to update secrets_config: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+# Add verbose request/response logging to Python ESCWA client
+function Ensure-ESCWADebugLogging {
+    param([string]$scriptDir)
+
+    try {
+        $escwaFile = Join-Path $scriptDir "ESCWA\escwa_session.py"
+        if (-not (Test-Path $escwaFile)) {
+            Write-Host "⚠️ Could not find ESCWA\\escwa_session.py at $escwaFile" -ForegroundColor Yellow
+            return
+        }
+
+        $content = Get-Content -Path $escwaFile -Raw
+
+        # Insert logging around HTTP calls if not already present
+        $replaced = $false
+
+        $postPattern = 'res = self\._session\.post\(uri, headers=req_headers, json=request_body\)'
+        if ($content -notmatch 'HTTP POST .* ->') {
+            $content = $content -replace $postPattern, "write_log('HTTP POST {} Origin={} Referer={} XRW={}'.format(uri, req_headers.get('Origin'), req_headers.get('Referer'), req_headers.get('X-Requested-With')))`n            try:`n                _safe = None`n                if isinstance(request_body, dict):`n                    _safe = dict(request_body)`n                    if 'mfPassword' in _safe:`n                        _safe['mfPassword'] = '***'`n                write_log('HTTP POST payload: {}'.format(_safe if _safe is not None else '<non-dict body>'))`n            except Exception as _e:`n                pass`n            res = self._session.post(uri, headers=req_headers, json=request_body)`n            write_log('HTTP POST {} -> {} {}'.format(uri, res.status_code, res.reason))"
+            $replaced = $true
+        }
+
+        $getPattern = 'res = self\._session\.get\(uri, headers=req_headers, params=params\)'
+        if ($content -notmatch 'HTTP GET .* ->') {
+            $content = $content -replace $getPattern, "write_log('HTTP GET {} Origin={} Referer={}'.format(uri, req_headers.get('Origin'), req_headers.get('Referer')))`n            res = self._session.get(uri, headers=req_headers, params=params)`n            write_log('HTTP GET {} -> {} {}'.format(uri, res.status_code, res.reason))"
+            $replaced = $true
+        }
+
+        $putPattern = 'res = self\._session\.put\(uri, headers=req_headers, json=request_body\)'
+        if ($content -notmatch 'HTTP PUT .* ->') {
+            $content = $content -replace $putPattern, "write_log('HTTP PUT {} Origin={} Referer={}'.format(uri, req_headers.get('Origin'), req_headers.get('Referer')))`n            res = self._session.put(uri, headers=req_headers, json=request_body)`n            write_log('HTTP PUT {} -> {} {}'.format(uri, res.status_code, res.reason))"
+            $replaced = $true
+        }
+
+        $delPattern = 'res = self\._session\.delete\(uri, headers=req_headers\)'
+        if ($content -notmatch 'HTTP DELETE .* ->') {
+            $content = $content -replace $delPattern, "write_log('HTTP DELETE {} Origin={} Referer={}'.format(uri, req_headers.get('Origin'), req_headers.get('Referer')))`n            res = self._session.delete(uri, headers=req_headers)`n            write_log('HTTP DELETE {} -> {} {}'.format(uri, res.status_code, res.reason))"
+            $replaced = $true
+        }
+
+        if ($replaced) {
+            Set-Content -Path $escwaFile -Value $content -Encoding UTF8
+            Write-Host "✅ Enabled verbose ESCWA HTTP logging in $escwaFile" -ForegroundColor Green
+        } else {
+            Write-Host "ℹ️ ESCWA HTTP logging already present in $escwaFile" -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host "⚠️ Failed to enable ESCWA debug logging: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+# Ensure the selected options config ip_address matches ESCWA host (use 'localhost')
+function Ensure-ConfigIpAddress {
+    param([string]$configFile)
+
+    try {
+        if (-not (Test-Path $configFile)) { return }
+        $json = Get-Content -Raw -Path $configFile | ConvertFrom-Json
+        $desired = "localhost"
+        if ($json.ip_address -ne $desired) {
+            $json.ip_address = $desired
+            $json | ConvertTo-Json -Depth 8 | Set-Content -Path $configFile -Encoding ASCII
+            Write-Host "✅ Updated ip_address in $configFile to $desired" -ForegroundColor Green
+        } else {
+            Write-Host "ℹ️ ip_address already set to $desired" -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host "⚠️ Failed to update ip_address: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
@@ -228,6 +361,14 @@ function Show-SubMenu {
                     Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
 
                     Write-Host "🚀 Provisioning region with config $configFile..."
+                    # Ensure the Python ESCWA session sends matching Origin/Referer
+                    Ensure-ESCWAHeaders -scriptDir $scriptDir
+                    # Ensure config references our secrets location file
+                    Ensure-SecretsConfigReference -configFile $configFile -optionsDir $optionsDir
+                    # Ensure config ip_address matches ESCWA host
+                    Ensure-ConfigIpAddress -configFile $configFile
+                    # Enable verbose Python HTTP logging
+                    Ensure-ESCWADebugLogging -scriptDir $scriptDir
                     Push-Location $scriptDir
                     $env:PYTHONPATH = $scriptDir
                     & $pythonExe "MF_Provision_Region.py" $ConfigArg
@@ -248,6 +389,14 @@ function Show-SubMenu {
                     Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
 
                     Write-Host "🛑 Removing region defined in $configFile..."
+                    # Ensure the Python ESCWA session sends matching Origin/Referer
+                    Ensure-ESCWAHeaders -scriptDir $scriptDir
+                    # Ensure config references our secrets location file
+                    Ensure-SecretsConfigReference -configFile $configFile -optionsDir $optionsDir
+                    # Ensure config ip_address matches ESCWA host
+                    Ensure-ConfigIpAddress -configFile $configFile
+                    # Enable verbose Python HTTP logging
+                    Ensure-ESCWADebugLogging -scriptDir $scriptDir
                     Push-Location $scriptDir
                     $env:PYTHONPATH = $scriptDir
                     & $pythonExe "MF_Provision_Region.py" $ConfigArg remove
