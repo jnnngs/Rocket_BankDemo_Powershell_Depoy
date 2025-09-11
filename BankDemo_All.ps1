@@ -89,6 +89,28 @@ function Install-Dependencies {
     Pop-Location
 }
 
+# --- Validate and (optionally) escape password characters ---
+function Validate-Password {
+    param([string]$Password)
+
+    if ([string]::IsNullOrEmpty($Password)) { throw 'Password cannot be empty.' }
+    if ($Password.Length -gt 256) { throw 'Password is too long ( >256 ).' }
+    if ($Password -match '[\x00-\x1F]') { throw 'Password contains control (non-printable) characters.' }
+    return $Password
+}
+
+# Escape a string for safe inline JSON construction (not used with ConvertTo-Json, provided for future use)
+function Escape-JsonString {
+    param([string]$Text)
+    if ($null -eq $Text) { return '' }
+    $Text = $Text -replace '\\','\\\\'
+    $Text = $Text -replace '"','\\"'
+    $Text = $Text -replace "`r",'\\r'
+    $Text = $Text -replace "`n",'\\n'
+    $Text = $Text -replace "`t",'\\t'
+    return $Text
+}
+
 # Ensure ESCWA HTTP headers in the cloned Python scripts include matching Origin and Referer
 function Ensure-ESCWAHeaders {
     param([string]$scriptDir)
@@ -142,11 +164,13 @@ function Update-Config-Creds {
     $secretsFile = Join-Path $secretsDir "escwa_secrets.json"
     $secretsLocation = "escwa_test"
 
-    # Build JSON for creds
+    # Build JSON for creds (ConvertTo-Json safely escapes quotes)
     $secretsJson = @{ mfUser = $user; mfPassword = $password } | ConvertTo-Json -Depth 3
 
-    Write-Host "🔎 Debug: Writing the following JSON to secrets file:" -ForegroundColor Cyan
-    Write-Host $secretsJson -ForegroundColor White
+    # Mask password for debug output
+    $maskedDisplay = @{ mfUser = $user; mfPassword = ('*' * [Math]::Min($password.Length,8)) } | ConvertTo-Json -Depth 3
+    Write-Host "🔎 Debug: Writing (masked) JSON to secrets file:" -ForegroundColor Cyan
+    Write-Host $maskedDisplay -ForegroundColor White
 
     # Write creds into temp secrets JSON (ASCII = no BOM)
     $secretsJson | Set-Content -Path $secretsFile -Encoding ASCII
@@ -157,7 +181,7 @@ function Update-Config-Creds {
 
     # Debug: read back the vault to confirm
     Write-Host "📖 Debug: Reading back secret from vault..." -ForegroundColor Cyan
-    & mfsecretsadmin.exe read $secretsLocation
+    & mfsecretsadmin.exe read $secretsLocation | ForEach-Object { $_ -replace '"mfPassword"\s*:\s*".*?"', '"mfPassword": "***"' }
 
     # Create mfsecrets_login.json in options dir
     $secretsConfigFile = Join-Path $optionsDir "mfsecrets_login.json"
@@ -358,6 +382,13 @@ function Show-SubMenu {
                         [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
                     )
 
+                    try { $plainPwd = Validate-Password -Password $plainPwd }
+                    catch {
+                        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
+                        Pause
+                        continue
+                    }
+
                     Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
 
                     Write-Host "🚀 Provisioning region with config $configFile..."
@@ -385,6 +416,13 @@ function Show-SubMenu {
                     $plainPwd = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
                         [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
                     )
+
+                    try { $plainPwd = Validate-Password -Password $plainPwd }
+                    catch {
+                        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
+                        Pause
+                        continue
+                    }
 
                     Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
 
