@@ -16,14 +16,14 @@ function Check-MFEnvironment {
     $casstart  = Get-Command casstart.exe -ErrorAction SilentlyContinue
 
     if (-not $mfsecrets -or -not $casstart) {
-        Write-Host "❌ Enterprise Server tools not found in PATH." -ForegroundColor Red
-        Write-Host "⚠️ Please re-launch this script from the 'Enterprise Server Command Prompt' provided by Rocket Software." -ForegroundColor Yellow
+        Write-Host "ERROR: Enterprise Server tools not found in PATH." -ForegroundColor Red
+        Write-Host "WARNING: Please re-launch this script from the 'Enterprise Server Command Prompt' provided by Rocket Software." -ForegroundColor Yellow
         Write-Host ""
-        Write-Host "TIP: Start Menu → Rocket Software → Enterprise Server → Enterprise Server Command Prompt"
+        Write-Host "TIP: Start Menu -> Rocket Software -> Enterprise Server -> Enterprise Server Command Prompt"
         exit 1
     }
 
-    Write-Host "✅ Enterprise Server environment detected."
+    Write-Host "Enterprise Server environment detected."
 }
 
 Check-MFEnvironment
@@ -37,19 +37,19 @@ function Ensure-MSIEnabled {
     try {
         $svc = Get-Service -Name msiserver -ErrorAction SilentlyContinue
         if ($null -eq $svc) {
-            Write-Host "⚠️ Windows Installer service not found." -ForegroundColor Red
+            Write-Host "WARNING: Windows Installer service not found." -ForegroundColor Red
         } elseif ($svc.Status -ne "Running") {
             try {
                 Start-Service -Name msiserver -ErrorAction Stop
-                Write-Host "✅ Windows Installer service started."
+                Write-Host "Windows Installer service started."
             } catch {
-                Write-Warning "⚠️ Could not start Windows Installer service. Try running PowerShell as Administrator."
+                Write-Warning "WARNING: Could not start Windows Installer service. Try running PowerShell as Administrator."
             }
         } else {
-            Write-Host "✅ Windows Installer service is already running."
+            Write-Host "Windows Installer service is already running."
         }
     } catch {
-        Write-Warning "⚠️ Unable to verify Windows Installer service: $_"
+        Write-Warning "WARNING: Unable to verify Windows Installer service: $_"
     }
 }
 
@@ -64,10 +64,10 @@ function Get-PythonExe {
     Write-Host "Python 3 not found. Attempting to install with winget..."
     try {
         winget install -e --id Python.Python.3.12
-        Write-Host "✅ Python 3.12 installed. Please restart PowerShell and rerun the script."
+        Write-Host "Python 3.12 installed. Please restart PowerShell and rerun the script."
         exit 0
     } catch {
-        Write-Error "❌ Unable to install Python automatically. Please install manually from https://www.python.org/downloads/windows/"
+        Write-Error "Unable to install Python automatically. Please install manually from https://www.python.org/downloads/windows/"
         exit 1
     }
 }
@@ -75,15 +75,15 @@ function Get-PythonExe {
 # --- Detect or install Git ---
 function Ensure-Git {
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        Write-Host "✅ Git is already installed."
+        Write-Host "Git is already installed."
     } else {
         Write-Host "Git not found. Attempting to install with winget..."
         try {
             winget install -e --id Git.Git
-            Write-Host "✅ Git installed. Please restart PowerShell and rerun the script."
+            Write-Host "Git installed. Please restart PowerShell and rerun the script."
             exit 0
         } catch {
-            Write-Error "❌ Unable to install Git automatically. Please install from https://git-scm.com/downloads"
+            Write-Error "Unable to install Git automatically. Please install from https://git-scm.com/downloads"
             exit 1
         }
     }
@@ -92,7 +92,7 @@ function Ensure-Git {
 # --- Install Python dependencies ---
 function Install-Dependencies {
     param([string]$scriptDir)
-    Write-Host "📦 Installing required Python packages (requests, pyyaml, psutil, psycopg2-binary)..."
+    Write-Host "Installing required Python packages (requests, pyyaml, psutil, psycopg2-binary)..."
     Push-Location $scriptDir
     & $pythonExe -m pip install --upgrade pip
     & $pythonExe -m pip install requests pyyaml psutil psycopg2-binary
@@ -128,34 +128,35 @@ function Ensure-ESCWAHeaders {
     try {
         $utilitiesFile = Join-Path $scriptDir "utilities\misc.py"
         if (-not (Test-Path $utilitiesFile)) {
-            Write-Host "⚠️ Could not find utilities\\misc.py at $utilitiesFile" -ForegroundColor Yellow
+            Write-Host "WARNING: Could not find utilities\\misc.py at $utilitiesFile" -ForegroundColor Yellow
             return
         }
 
         $content = Get-Content -Path $utilitiesFile -Raw
         $pattern = 'def\s+create_headers\s*\([^)]*\):\s*.*?return\s+headers'
-        $replacement = @"
-def create_headers(requested_with, ip_address):
-    headers = {
-        'accept': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/json',
-        'Origin': 'http://{}:10086'.format(ip_address),
-        'Referer': 'http://{}:10086/'.format(ip_address)
-    }
-
-    return headers
-"@
+        $replacementLines = @(
+            "def create_headers(requested_with, ip_address):",
+            "    headers = {",
+            "        'accept': 'application/json',",
+            "        'X-Requested-With': 'XMLHttpRequest',",
+            "        'Content-Type': 'application/json',",
+            "        'Origin': 'http://{}:10086'.format(ip_address),",
+            "        'Referer': 'http://{}:10086/'.format(ip_address)",
+            "    }",
+            "",
+            "    return headers"
+        )
+        $replacement = ($replacementLines -join "`r`n")
 
         $newContent = [regex]::Replace($content, $pattern, $replacement, [System.Text.RegularExpressions.RegexOptions]::Singleline)
         if ($newContent -ne $content) {
             Set-Content -Path $utilitiesFile -Value $newContent -Encoding UTF8
-            Write-Host "✅ Updated ESCWA headers in $utilitiesFile" -ForegroundColor Green
+            Write-Host "Updated ESCWA headers in $utilitiesFile" -ForegroundColor Green
         } else {
-            Write-Host "ℹ️ ESCWA headers already up to date in $utilitiesFile" -ForegroundColor Cyan
+            Write-Host "ESCWA headers already up to date in $utilitiesFile" -ForegroundColor Cyan
         }
     } catch {
-        Write-Host "⚠️ Failed to update ESCWA headers: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "WARNING: Failed to update ESCWA headers: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
@@ -164,7 +165,7 @@ function Update-Config-Creds {
     param([string]$optionsDir, [string]$user, [string]$password)
 
     if (-not (Test-Path $optionsDir)) {
-        Write-Host "⚠️ Could not find options directory: $optionsDir" -ForegroundColor Red
+        Write-Host "ERROR: Could not find options directory: $optionsDir" -ForegroundColor Red
         return
     }
 
@@ -179,7 +180,7 @@ function Update-Config-Creds {
 
     # Mask password for debug output
     $maskedDisplay = @{ mfUser = $user; mfPassword = ('*' * [Math]::Min($password.Length,8)) } | ConvertTo-Json -Depth 3
-    Write-Host "🔎 Debug: Writing (masked) JSON to secrets file:" -ForegroundColor Cyan
+    Write-Host "Debug: Writing (masked) JSON to secrets file:" -ForegroundColor Cyan
     Write-Host $maskedDisplay -ForegroundColor White
 
     # Write creds into temp secrets JSON (ASCII = no BOM)
@@ -187,17 +188,17 @@ function Update-Config-Creds {
 
     # Overwrite vault secret from file
     & mfsecretsadmin.exe write $secretsLocation $secretsFile -file -overwrite
-    Write-Host "🔐 Credentials stored in secrets vault at location '$secretsLocation'"
+    Write-Host "Credentials stored in secrets vault at location '$secretsLocation'"
 
     # Debug: read back the vault to confirm
-    Write-Host "📖 Debug: Reading back secret from vault..." -ForegroundColor Cyan
+    Write-Host "Debug: Reading back secret from vault..." -ForegroundColor Cyan
     & mfsecretsadmin.exe read $secretsLocation | ForEach-Object { $_ -replace '"mfPassword"\s*:\s*".*?"', '"mfPassword": "***"' }
 
     # Create mfsecrets_login.json in options dir
     $secretsConfigFile = Join-Path $optionsDir "mfsecrets_login.json"
     # Python expects the key name 'login_location'
     @{ login_location = $secretsLocation } | ConvertTo-Json | Set-Content -Path $secretsConfigFile -Encoding ASCII
-    Write-Host "✅ Created/updated $secretsConfigFile with location: $secretsLocation"
+    Write-Host "Created/updated $secretsConfigFile with location: $secretsLocation"
 
     # --- Test ESCWA logon immediately ---
     try {
@@ -216,14 +217,14 @@ function Update-Config-Creds {
             -Body $secretsJson
 
         if ($resp) {
-            Write-Host "✅ ESCWA login verified for user $user" -ForegroundColor Green
+            Write-Host "ESCWA login verified for user $user" -ForegroundColor Green
         } else {
-            Write-Host "⚠️ ESCWA login returned no response" -ForegroundColor Yellow
+            Write-Host "WARNING: ESCWA login returned no response" -ForegroundColor Yellow
             throw "ESCWA login test failed."
         }
     }
     catch {
-        Write-Host "❌ ESCWA login failed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "ERROR: ESCWA login failed: $($_.Exception.Message)" -ForegroundColor Red
         throw
     }
 }
@@ -242,12 +243,12 @@ function Ensure-SecretsConfigReference {
         if ($current -ne $expected) {
             $json.configuration_files.secrets_config = $expected
             $json | ConvertTo-Json -Depth 8 | Set-Content -Path $configFile -Encoding ASCII
-            Write-Host "✅ Updated secrets_config in $configFile to $expected" -ForegroundColor Green
+            Write-Host "Updated secrets_config in $configFile to $expected" -ForegroundColor Green
         } else {
-            Write-Host "ℹ️ secrets_config already points to $expected" -ForegroundColor Cyan
+            Write-Host "secrets_config already points to $expected" -ForegroundColor Cyan
         }
     } catch {
-        Write-Host "⚠️ Failed to update secrets_config: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "WARNING: Failed to update secrets_config: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
@@ -258,7 +259,7 @@ function Ensure-ESCWADebugLogging {
     try {
         $escwaFile = Join-Path $scriptDir "ESCWA\escwa_session.py"
         if (-not (Test-Path $escwaFile)) {
-            Write-Host "⚠️ Could not find ESCWA\\escwa_session.py at $escwaFile" -ForegroundColor Yellow
+            Write-Host "WARNING: Could not find ESCWA\\escwa_session.py at $escwaFile" -ForegroundColor Yellow
             return
         }
 
@@ -293,12 +294,12 @@ function Ensure-ESCWADebugLogging {
 
         if ($replaced) {
             Set-Content -Path $escwaFile -Value $content -Encoding UTF8
-            Write-Host "✅ Enabled verbose ESCWA HTTP logging in $escwaFile" -ForegroundColor Green
+            Write-Host "Enabled verbose ESCWA HTTP logging in $escwaFile" -ForegroundColor Green
         } else {
-            Write-Host "ℹ️ ESCWA HTTP logging already present in $escwaFile" -ForegroundColor Cyan
+            Write-Host "ESCWA HTTP logging already present in $escwaFile" -ForegroundColor Cyan
         }
     } catch {
-        Write-Host "⚠️ Failed to enable ESCWA debug logging: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "WARNING: Failed to enable ESCWA debug logging: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
@@ -313,12 +314,12 @@ function Ensure-ConfigIpAddress {
         if ($json.ip_address -ne $desired) {
             $json.ip_address = $desired
             $json | ConvertTo-Json -Depth 8 | Set-Content -Path $configFile -Encoding ASCII
-            Write-Host "✅ Updated ip_address in $configFile to $desired" -ForegroundColor Green
+            Write-Host "Updated ip_address in $configFile to $desired" -ForegroundColor Green
         } else {
-            Write-Host "ℹ️ ip_address already set to $desired" -ForegroundColor Cyan
+            Write-Host "ip_address already set to $desired" -ForegroundColor Cyan
         }
     } catch {
-        Write-Host "⚠️ Failed to update ip_address: $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Host "WARNING: Failed to update ip_address: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 }
 
@@ -326,31 +327,31 @@ function Ensure-ConfigIpAddress {
 function Remove-CloneDirectory {
     param([string]$Path)
     if (-not (Test-Path $Path)) {
-        Write-Host "⚠️ Folder not found: $Path"
+        Write-Host "WARNING: Folder not found: $Path"
         return
     }
     if ($PSCmdlet.ShouldProcess($Path, "Remove clone directory")) {
         try {
             Remove-Item -Recurse -Force $Path
-            Write-Host "🗑️ Removed $Path"
+            Write-Host "Removed $Path"
         } catch {
-            Write-Host "❌ Failed to remove $Path: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "ERROR: Failed to remove ${Path}: $($_.Exception.Message)" -ForegroundColor Red
         }
     }
 }
 
 # --- Optional: Validate environment & tools without mutating state ---
 function Validate-Environment {
-    Write-Host "🔎 Validating environment..." -ForegroundColor Cyan
+    Write-Host "Validating environment..." -ForegroundColor Cyan
     try { Check-MFEnvironment } catch {}
     Ensure-MSIEnabled
     Ensure-Git
     $null = Get-PythonExe
 
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "✅ winget detected." -ForegroundColor Green
+        Write-Host "winget detected." -ForegroundColor Green
     } else {
-        Write-Host "ℹ️ winget not found or blocked. Manual installs may be required." -ForegroundColor Yellow
+        Write-Host "winget not found or blocked. Manual installs may be required." -ForegroundColor Yellow
     }
 
     # Check ESCWA port/listen
@@ -366,9 +367,9 @@ function Validate-Environment {
         } catch {}
     }
     if ($escwaOk) {
-        Write-Host "✅ ESCWA is reachable at http://localhost:10086" -ForegroundColor Green
+        Write-Host "ESCWA is reachable at http://localhost:10086" -ForegroundColor Green
     } else {
-        Write-Host "ℹ️ ESCWA not reachable at http://localhost:10086 (this may be fine before provisioning)" -ForegroundColor Yellow
+        Write-Host "ESCWA not reachable at http://localhost:10086 (this may be fine before provisioning)" -ForegroundColor Yellow
     }
 }
 
@@ -389,7 +390,7 @@ function Get-ESCWACredentials {
         }
     }
     catch {
-        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "ERROR: Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
         return $null
     }
 }
@@ -423,7 +424,7 @@ function Invoke-RegionAction {
     )
 
     if (-not (Test-Path $ConfigFile)) {
-        Write-Host "⚠️ Config file not found: $ConfigFile" -ForegroundColor Red
+        Write-Host "ERROR: Config file not found: $ConfigFile" -ForegroundColor Red
         return
     }
 
@@ -433,9 +434,9 @@ function Invoke-RegionAction {
     Update-Config-Creds -optionsDir $OptionsDir -user $creds.User -password $creds.Password
 
     if ($Action -eq 'provision') {
-        Write-Host "🚀 Provisioning region with config $ConfigFile..."
+        Write-Host "Provisioning region with config $ConfigFile..."
     } else {
-        Write-Host "🛑 Removing region defined in $ConfigFile..."
+        Write-Host "Removing region defined in $ConfigFile..."
     }
 
     Prepare-ESCWAAndConfig -ScriptDir $ScriptDir -ConfigFile $ConfigFile -OptionsDir $OptionsDir
@@ -502,10 +503,10 @@ function Show-SubMenu {
         switch ($choice.ToUpper()) {
             "1" {
                 if (Test-Path $cloneDir) {
-                    Write-Host "⚠️ Folder already exists: $cloneDir"
+                    Write-Host "WARNING: Folder already exists: $cloneDir"
                 } else {
                     git clone $repoUrl $bankDemoRoot 2>&1 | ForEach-Object { Write-Host $_ }
-                    Write-Host "✅ Cloned BankDemo into $bankDemoRoot"
+                    Write-Host "Cloned BankDemo into $bankDemoRoot"
                 }
                 Pause
             }
@@ -517,7 +518,7 @@ function Show-SubMenu {
             "4" { Invoke-RegionAction -Action remove    -ScriptDir $scriptDir -OptionsDir $optionsDir -ConfigFile $configFile -ConfigArg $ConfigArg; Pause }
             "5" {
                 Install-Dependencies $scriptDir
-                Write-Host "✅ Dependencies installed/updated."
+                Write-Host "Dependencies installed/updated."
                 Pause
             }
             "6" {
@@ -525,14 +526,14 @@ function Show-SubMenu {
                     Push-Location $cloneDir
                     try {
                         git pull 2>&1 | ForEach-Object { Write-Host $_ }
-                        Write-Host "✅ Updated local clone at $cloneDir"
+                        Write-Host "Updated local clone at $cloneDir"
                     } catch {
-                        Write-Host "❌ git pull failed: $($_.Exception.Message)" -ForegroundColor Red
+                        Write-Host "ERROR: git pull failed: $($_.Exception.Message)" -ForegroundColor Red
                     } finally {
                         Pop-Location
                     }
                 } else {
-                    Write-Host "⚠️ Folder not found: $cloneDir"
+                    Write-Host "WARNING: Folder not found: $cloneDir"
                 }
                 Pause
             }
@@ -573,10 +574,10 @@ if ($PSBoundParameters.ContainsKey('Demo') -and $PSBoundParameters.ContainsKey('
     switch ($Action) {
         'clone' {
             if (Test-Path $cloneDir) {
-                Write-Host "ℹ️ Folder already exists: $cloneDir"
+                Write-Host "Folder already exists: $cloneDir"
             } else {
                 git clone $repoUrl $bankDemoRoot 2>&1 | ForEach-Object { Write-Host $_ }
-                Write-Host "✅ Cloned BankDemo into $bankDemoRoot"
+                Write-Host "Cloned BankDemo into $bankDemoRoot"
             }
         }
         'clean' {
@@ -616,7 +617,7 @@ do {
         "5" {
             $scriptDir = Join-Path $bankDemoRoot "scripts"
             Install-Dependencies $scriptDir
-            Write-Host "✅ Dependencies installed/updated for all demos."
+            Write-Host "Dependencies installed/updated for all demos."
             Pause
         }
         "6" {
