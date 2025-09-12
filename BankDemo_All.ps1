@@ -1,3 +1,13 @@
+[CmdletBinding(SupportsShouldProcess=$true, ConfirmImpact='High')]
+param(
+    [ValidateSet('vsam','VSAM_Postgres','SQL_Postgres','hacloud')]
+    [string]$Demo,
+    [ValidateSet('clone','clean','deps','provision','remove','validate')]
+    [string]$Action,
+    [string]$User,
+    [string]$Password
+)
+
 Clear-Host
 
 # --- Verify Enterprise Server environment ---
@@ -312,6 +322,138 @@ function Ensure-ConfigIpAddress {
     }
 }
 
+# --- Helper: Remove clone directory with confirmation ---
+function Remove-CloneDirectory {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) {
+        Write-Host "⚠️ Folder not found: $Path"
+        return
+    }
+    if ($PSCmdlet.ShouldProcess($Path, "Remove clone directory")) {
+        try {
+            Remove-Item -Recurse -Force $Path
+            Write-Host "🗑️ Removed $Path"
+        } catch {
+            Write-Host "❌ Failed to remove $Path: $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+}
+
+# --- Optional: Validate environment & tools without mutating state ---
+function Validate-Environment {
+    Write-Host "🔎 Validating environment..." -ForegroundColor Cyan
+    try { Check-MFEnvironment } catch {}
+    Ensure-MSIEnabled
+    Ensure-Git
+    $null = Get-PythonExe
+
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Host "✅ winget detected." -ForegroundColor Green
+    } else {
+        Write-Host "ℹ️ winget not found or blocked. Manual installs may be required." -ForegroundColor Yellow
+    }
+
+    # Check ESCWA port/listen
+    $escwaOk = $false
+    if (Get-Command Test-NetConnection -ErrorAction SilentlyContinue) {
+        $tnc = Test-NetConnection -ComputerName localhost -Port 10086 -WarningAction SilentlyContinue
+        if ($tnc.TcpTestSucceeded) { $escwaOk = $true }
+    }
+    if (-not $escwaOk) {
+        try {
+            $resp = Invoke-WebRequest -Uri "http://localhost:10086/" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) { $escwaOk = $true }
+        } catch {}
+    }
+    if ($escwaOk) {
+        Write-Host "✅ ESCWA is reachable at http://localhost:10086" -ForegroundColor Green
+    } else {
+        Write-Host "ℹ️ ESCWA not reachable at http://localhost:10086 (this may be fine before provisioning)" -ForegroundColor Yellow
+    }
+}
+
+# --- Helper: Prompt for ESCWA credentials and validate ---
+function Get-ESCWACredentials {
+    try {
+        $user     = Read-Host "Enter ESCWA username"
+        $password = Read-Host "Enter ESCWA password" -AsSecureString
+        $plainPwd = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
+        )
+
+        $plainPwd = Validate-Password -Password $plainPwd
+
+        return [PSCustomObject]@{
+            User     = $user
+            Password = $plainPwd
+        }
+    }
+    catch {
+        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
+        return $null
+    }
+}
+
+# --- Helper: Ensure Python client + config are aligned ---
+function Prepare-ESCWAAndConfig {
+    param(
+        [Parameter(Mandatory=$true)][string]$ScriptDir,
+        [Parameter(Mandatory=$true)][string]$ConfigFile,
+        [Parameter(Mandatory=$true)][string]$OptionsDir
+    )
+
+    # Ensure the Python ESCWA session sends matching Origin/Referer
+    Ensure-ESCWAHeaders -scriptDir $ScriptDir
+    # Ensure config references our secrets location file
+    Ensure-SecretsConfigReference -configFile $ConfigFile -optionsDir $OptionsDir
+    # Ensure config ip_address matches ESCWA host
+    Ensure-ConfigIpAddress -configFile $ConfigFile
+    # Enable verbose Python HTTP logging
+    Ensure-ESCWADebugLogging -scriptDir $ScriptDir
+}
+
+# --- Helper: Provision or remove a region (deduplicates submenu items 3/4) ---
+function Invoke-RegionAction {
+    param(
+        [Parameter(Mandatory=$true)][ValidateSet('provision','remove')][string]$Action,
+        [Parameter(Mandatory=$true)][string]$ScriptDir,
+        [Parameter(Mandatory=$true)][string]$OptionsDir,
+        [Parameter(Mandatory=$true)][string]$ConfigFile,
+        [Parameter(Mandatory=$true)][string]$ConfigArg
+    )
+
+    if (-not (Test-Path $ConfigFile)) {
+        Write-Host "⚠️ Config file not found: $ConfigFile" -ForegroundColor Red
+        return
+    }
+
+    $creds = Get-ESCWACredentials
+    if ($null -eq $creds) { Pause; return }
+
+    Update-Config-Creds -optionsDir $OptionsDir -user $creds.User -password $creds.Password
+
+    if ($Action -eq 'provision') {
+        Write-Host "🚀 Provisioning region with config $ConfigFile..."
+    } else {
+        Write-Host "🛑 Removing region defined in $ConfigFile..."
+    }
+
+    Prepare-ESCWAAndConfig -ScriptDir $ScriptDir -ConfigFile $ConfigFile -OptionsDir $OptionsDir
+
+    Push-Location $ScriptDir
+    try {
+        $env:PYTHONPATH = $ScriptDir
+        if ($Action -eq 'remove') {
+            & $pythonExe "MF_Provision_Region.py" $ConfigArg remove
+        } else {
+            & $pythonExe "MF_Provision_Region.py" $ConfigArg
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 # --- Show main menu ---
 function Show-MainMenu {
     Clear-Host
@@ -324,6 +466,7 @@ function Show-MainMenu {
     "3: BankDemo DB2 in Postgres"
     "4: HACloud Session Server"
     "5: Install/Update dependencies for all demos"
+    "6: Validate environment"
     "Q: Quit"
     ""
 }
@@ -350,6 +493,7 @@ function Show-SubMenu {
         "3. Provision BankDemo region (requires pre-installed license)"
         "4. Remove BankDemo region"
         "5. Install/Update Python dependencies"
+        "6. Update local clone (git pull)"
         "B. Back to main menu"
         "Q. Quit"
         ""
@@ -366,87 +510,30 @@ function Show-SubMenu {
                 Pause
             }
             "2" {
-                if (Test-Path $cloneDir) {
-                    Remove-Item -Recurse -Force $cloneDir
-                    Write-Host "🗑️ Removed $cloneDir"
-                } else {
-                    Write-Host "⚠️ Folder not found: $cloneDir"
-                }
+                Remove-CloneDirectory -Path $cloneDir
                 Pause
             }
-            "3" {
-                if (Test-Path $configFile) {
-                    $user     = Read-Host "Enter ESCWA username"
-                    $password = Read-Host "Enter ESCWA password" -AsSecureString
-                    $plainPwd = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-                        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
-                    )
-
-                    try { $plainPwd = Validate-Password -Password $plainPwd }
-                    catch {
-                        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
-                        Pause
-                        continue
-                    }
-
-                    Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
-
-                    Write-Host "🚀 Provisioning region with config $configFile..."
-                    # Ensure the Python ESCWA session sends matching Origin/Referer
-                    Ensure-ESCWAHeaders -scriptDir $scriptDir
-                    # Ensure config references our secrets location file
-                    Ensure-SecretsConfigReference -configFile $configFile -optionsDir $optionsDir
-                    # Ensure config ip_address matches ESCWA host
-                    Ensure-ConfigIpAddress -configFile $configFile
-                    # Enable verbose Python HTTP logging
-                    Ensure-ESCWADebugLogging -scriptDir $scriptDir
-                    Push-Location $scriptDir
-                    $env:PYTHONPATH = $scriptDir
-                    & $pythonExe "MF_Provision_Region.py" $ConfigArg
-                    Pop-Location
-                } else {
-                    Write-Host "⚠️ Config file not found: $configFile" -ForegroundColor Red
-                }
-                Pause
-            }
-            "4" {
-                if (Test-Path $configFile) {
-                    $user     = Read-Host "Enter ESCWA username"
-                    $password = Read-Host "Enter ESCWA password" -AsSecureString
-                    $plainPwd = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-                        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($password)
-                    )
-
-                    try { $plainPwd = Validate-Password -Password $plainPwd }
-                    catch {
-                        Write-Host "❌ Password validation failed: $($_.Exception.Message)" -ForegroundColor Red
-                        Pause
-                        continue
-                    }
-
-                    Update-Config-Creds -optionsDir $optionsDir -user $user -password $plainPwd
-
-                    Write-Host "🛑 Removing region defined in $configFile..."
-                    # Ensure the Python ESCWA session sends matching Origin/Referer
-                    Ensure-ESCWAHeaders -scriptDir $scriptDir
-                    # Ensure config references our secrets location file
-                    Ensure-SecretsConfigReference -configFile $configFile -optionsDir $optionsDir
-                    # Ensure config ip_address matches ESCWA host
-                    Ensure-ConfigIpAddress -configFile $configFile
-                    # Enable verbose Python HTTP logging
-                    Ensure-ESCWADebugLogging -scriptDir $scriptDir
-                    Push-Location $scriptDir
-                    $env:PYTHONPATH = $scriptDir
-                    & $pythonExe "MF_Provision_Region.py" $ConfigArg remove
-                    Pop-Location
-                } else {
-                    Write-Host "⚠️ Config file not found: $configFile"
-                }
-                Pause
-            }
+            "3" { Invoke-RegionAction -Action provision -ScriptDir $scriptDir -OptionsDir $optionsDir -ConfigFile $configFile -ConfigArg $ConfigArg; Pause }
+            "4" { Invoke-RegionAction -Action remove    -ScriptDir $scriptDir -OptionsDir $optionsDir -ConfigFile $configFile -ConfigArg $ConfigArg; Pause }
             "5" {
                 Install-Dependencies $scriptDir
                 Write-Host "✅ Dependencies installed/updated."
+                Pause
+            }
+            "6" {
+                if (Test-Path $cloneDir) {
+                    Push-Location $cloneDir
+                    try {
+                        git pull 2>&1 | ForEach-Object { Write-Host $_ }
+                        Write-Host "✅ Updated local clone at $cloneDir"
+                    } catch {
+                        Write-Host "❌ git pull failed: $($_.Exception.Message)" -ForegroundColor Red
+                    } finally {
+                        Pop-Location
+                    }
+                } else {
+                    Write-Host "⚠️ Folder not found: $cloneDir"
+                }
                 Pause
             }
             "B" { return }
@@ -461,6 +548,62 @@ Ensure-MSIEnabled
 $pythonExe = Get-PythonExe
 Ensure-Git
 
+# --- Non-interactive mode (skip menus if provided) ---
+# Allow validation without specifying a demo
+if ($PSBoundParameters.ContainsKey('Action') -and $Action -eq 'validate') {
+    Validate-Environment
+    return
+}
+
+if ($PSBoundParameters.ContainsKey('Demo') -and $PSBoundParameters.ContainsKey('Action')) {
+    $cfgMap = @{
+        'vsam'          = @{ Arg='vsam';           File='vsam.json' }
+        'VSAM_Postgres' = @{ Arg='VSAM_Postgres';  File='VSAM_Postgres.json' }
+        'SQL_Postgres'  = @{ Arg='SQL_Postgres';   File='SQL_Postgres.json' }
+        'hacloud'       = @{ Arg='hacloud';        File='hacloud.json' }
+    }
+    $meta = $cfgMap[$Demo]
+    if (-not $meta) { throw "Unknown demo: $Demo" }
+
+    $cloneDir   = $bankDemoRoot
+    $scriptDir  = Join-Path $cloneDir "scripts"
+    $optionsDir = Join-Path $scriptDir "options"
+    $configFile = Join-Path $optionsDir $($meta.File)
+
+    switch ($Action) {
+        'clone' {
+            if (Test-Path $cloneDir) {
+                Write-Host "ℹ️ Folder already exists: $cloneDir"
+            } else {
+                git clone $repoUrl $bankDemoRoot 2>&1 | ForEach-Object { Write-Host $_ }
+                Write-Host "✅ Cloned BankDemo into $bankDemoRoot"
+            }
+        }
+        'clean' {
+            Remove-CloneDirectory -Path $cloneDir
+        }
+        'deps' {
+            Install-Dependencies $scriptDir
+        }
+        'provision' {
+            if ($User -and $Password) {
+                Update-Config-Creds -optionsDir $optionsDir -user $User -password (Validate-Password -Password $Password)
+            }
+            Invoke-RegionAction -Action provision -ScriptDir $scriptDir -OptionsDir $optionsDir -ConfigFile $configFile -ConfigArg $($meta.Arg)
+        }
+        'remove' {
+            if ($User -and $Password) {
+                Update-Config-Creds -optionsDir $optionsDir -user $User -password (Validate-Password -Password $Password)
+            }
+            Invoke-RegionAction -Action remove -ScriptDir $scriptDir -OptionsDir $optionsDir -ConfigFile $configFile -ConfigArg $($meta.Arg)
+        }
+        'validate' {
+            Validate-Environment
+        }
+    }
+    return
+}
+
 # --- Main loop ---
 do {
     Show-MainMenu
@@ -474,6 +617,10 @@ do {
             $scriptDir = Join-Path $bankDemoRoot "scripts"
             Install-Dependencies $scriptDir
             Write-Host "✅ Dependencies installed/updated for all demos."
+            Pause
+        }
+        "6" {
+            Validate-Environment
             Pause
         }
         "Q" { exit }
